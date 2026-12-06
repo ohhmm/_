@@ -1,0 +1,86 @@
+name: OpenMind vcpkg port
+
+on:
+  push:
+    branches: [openmind-port-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    name: ${{ matrix.triplet }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            triplet: x64-linux
+          - runner: windows-2022
+            triplet: x64-windows-static
+          - runner: macos-15
+            triplet: arm64-osx
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ohhmm/vcpkg
+          ref: f7c3ddeab652f920d7e3397363788b4b2734c447
+          path: vcpkg
+          fetch-depth: 0
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Install build tools on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake autoconf-archive libtool ninja-build
+      - name: Install build tools on macOS
+        if: runner.os == 'macOS'
+        run: brew install autoconf automake autoconf-archive libtool
+      - uses: actions/cache/restore@v4
+        with:
+          path: .vcpkg-cache
+          key: openmind-${{ matrix.triplet }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: openmind-${{ matrix.triplet }}-
+      - name: Bootstrap vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          if ($IsWindows) { ./vcpkg/bootstrap-vcpkg.bat -disableMetrics }
+          else { ./vcpkg/bootstrap-vcpkg.sh -disableMetrics }
+          exit $LASTEXITCODE
+      - name: Configure consumer and install OpenMind
+        shell: pwsh
+        run: >-
+          cmake -S openmind-consumer -B build -G 'Ninja Multi-Config'
+          "-DCMAKE_TOOLCHAIN_FILE=$pwd/vcpkg/scripts/buildsystems/vcpkg.cmake"
+          '-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}'
+      - name: Build and test Debug and Release
+        shell: pwsh
+        run: |
+          foreach ($config in 'Debug', 'Release') {
+            cmake --build build --config $config
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            ctest --test-dir build -C $config --output-on-failure
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .vcpkg-cache
+          key: openmind-${{ matrix.triplet }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.triplet }}
+          path: |
+            build/vcpkg-manifest-install.log
+            build/Testing/Temporary/LastTest.log
+            vcpkg/buildtrees/*/*.log
